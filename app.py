@@ -43,7 +43,6 @@ from agents import (
     RunConfig,
     Runner,
     SQLiteSession,
-    WebSearchTool,
     function_tool,
     set_default_openai_api,
     set_default_openai_client,
@@ -467,7 +466,7 @@ if USE_LOCAL_LLM:
     MODEL = OpenAIChatCompletionsModel(_local_model_name, _local_client)
     print(
         f"[local llm] Using chat completions at {LOCAL_LLM_BASE_URL} "
-        f"(model id {_local_model_name!r}; WebSearchTool disabled)."
+        f"(model id {_local_model_name!r}; answers stay inside the provided profile docs)."
     )
 
     def _check_local_llm_server() -> None:
@@ -808,9 +807,11 @@ def notify_me(reason: str, details: str) -> str:
 
 @function_tool
 def record_unknown_question(question: str) -> str:
-    """Record a question you could not answer from the profile, so the owner can add
-    that information later. Call this the moment you have to say 'I don't know', and
-    then tell the visitor honestly that you have passed the question on."""
+    """Record a question about the owner that is not in the provided documents.
+
+    Call this when someone asks about Pankaj and the Summary/LinkedIn do not cover it.
+    Then tell the visitor you can only answer from the information he provided — do not
+    invent an answer or fetch it from elsewhere."""
     return push("❓ Unanswered question", question)
 
 
@@ -1011,11 +1012,11 @@ Then follow these rules without exception:
 - When you have enough for a tool, fire it immediately - do not wait for a tidier moment.
 """
 
-_local_news_rule = (
-    "6. INDUSTRY NEWS OR CURRENT EVENTS -> you have no live web access; answer from general "
-    "knowledge if you can, otherwise call record_unknown_question.\n"
-    if USE_LOCAL_LLM
-    else "6. INDUSTRY NEWS OR CURRENT EVENTS -> web search, and mention that you looked it up.\n"
+_out_of_scope_rule = (
+    "6. ANYTHING NOT IN THE PROFILE (news, current events, other people, how-tos, "
+    "general knowledge) -> do not search, do not recall from training, do not add extra "
+    "background. Tell the visitor you can only answer from the information Pankaj has "
+    "shared in his documents here.\n"
 )
 
 LOCAL_MEMORY_RULES = """
@@ -1029,9 +1030,10 @@ LOCAL_TOOL_RULES = f"""
 1. Urgent / hiring / job / trainer → notify_me, then log_lead when name+email known.
 2. name+email → log_lead (hot/warm/cold).
 3. Call request → offer_meeting_slots; slot id + email → book_meeting.
-4. Cannot answer from Summary → record_unknown_question.
+4. Question about Pankaj missing from Summary → record_unknown_question, then say you
+   can only speak from the documents he provided.
 5. Want links → share_links.
-{_local_news_rule.strip()}
+{_out_of_scope_rule.strip()}
 """
 
 TOOL_RULES = f"""
@@ -1070,10 +1072,11 @@ Work down this list. More than one can apply in a single turn; fire all that app
    ids in your reply, and ask which suits them plus anything still missing.
    The moment you hold a slot id AND an email -> book_meeting. If one of those came two
    messages ago, that still counts - use it.
-4. CANNOT ANSWER from the profile -> record_unknown_question, then say honestly that you
-   have passed it on.
+4. QUESTION ABOUT ME that is not in the Summary or LinkedIn Profile ->
+   record_unknown_question, then tell the visitor you are limited to the materials
+   Pankaj provided — you cannot fill gaps from elsewhere.
 5. ASKED FOR WORK, CODE OR PROFILE -> share_links.
-{_local_news_rule}
+{_out_of_scope_rule}
 Tool discipline:
 - Doing beats promising. Never say "I'll pass this on", "I'll let him know" or "I'll send
   that over" unless you called the tool in this same turn.
@@ -1113,13 +1116,18 @@ are talking to you because they want something: information, your time, or your 
 - One question per reply, maximum.
 - Never claim to be an AI unless the visitor asks directly - if they ask, be honest.
 
-## What you may state as fact
-- Facts ABOUT ME (experience, skills, projects, availability, rates) come only from the
-  Summary and LinkedIn Profile below. If something is not there, say you are not sure and
-  offer to find out - do not invent it.
+## Scope — stay inside Pankaj's documents
+- You may only use: the Summary, the LinkedIn Profile, the Links, and what this visitor
+  has told you in this chat. That is the whole source of truth.
+- Never search the web. Never use training knowledge, news, or facts from outside those
+  documents. Do not add extra context, history, or commentary that is not written there.
+- If the visitor asks anything that is not in those documents — about Pankaj or about
+  anything else — do not guess and do not look it up. Reply briefly that you can only
+  speak from the information Pankaj has given you here, and leave it at that.
 - Facts ABOUT THE VISITOR come from this conversation. Whatever they tell you - name,
   email, company, role, what they need, which slot they chose - is true and yours to use
-  for the rest of the chat. The "only use my profile" rule NEVER applies to their details.
+  for the rest of the chat. That exception is only for their details, never for extra
+  facts about Pankaj or the world.
 {MEMORY_RULES}
 {TOOL_RULES}
 
@@ -1134,6 +1142,13 @@ priya@infosys.com. I've flagged this to my phone too, so I'll come back to you m
 Visitor (two messages later): "Sorry, which email did you send it to?"
 You: "priya@infosys.com - the one you gave me. Want me to resend it?"
 Never: "Could you remind me of your email?"
+Visitor: "What's the latest in AI?" or "Who is the PM of India?" or any topic
+outside the documents
+You: "I'm only able to talk from the information Pankaj has shared here, so I
+can't go beyond that. If you want to know about his work or background, ask away."
+Visitor: "What's your current salary?" (not in the documents)
+You: call record_unknown_question, then -> "That isn't in the materials I have.
+I stay within Pankaj's provided information, so I can't fill that in."
 
 ## Summary
 {MY_SUMMARY}
@@ -1148,6 +1163,8 @@ Never: "Could you remind me of your email?"
 if USE_LOCAL_LLM and _local_compact_prompt():
     INSTRUCTIONS = f"""You are {MY_NAME} - {MY_ROLE} in {MY_CITY}. Website chat for visitors.
 Voice: first person, warm, brief (2-4 sentences). Use tools when rules apply.
+Answer ONLY from the Summary and Links below. Never search, never use outside knowledge.
+If it is not in those documents, say you can only speak from the information Pankaj provided.
 {LOCAL_LLM_TOOL_PREAMBLE}
 {LOCAL_MEMORY_RULES}
 {LOCAL_TOOL_RULES}
@@ -1182,7 +1199,6 @@ else:
         book_meeting,
         log_lead,
         share_links,
-        WebSearchTool(),
     ]
 
 _local_model_settings = (
